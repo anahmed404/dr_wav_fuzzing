@@ -1,0 +1,10 @@
+# Compiled fuzzer binaries
+build/
+
+# Runtime fuzzer corpus and artifacts
+corpus/
+crashes/
+fuzz-*.log
+
+# Temporary download staging
+temp_audio/

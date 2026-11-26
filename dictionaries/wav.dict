@@ -1,0 +1,37 @@
+# RIFF / WAVE container & core chunks
+"RIFF"
+"RIFX"
+"RF64"
+"BW64"
+"WAVE"
+"fmt "
+"data"
+"fact"
+"ds64"
+"JUNK"
+"PAD "
+
+# Metadata chunks (drwav_init_memory_with_metadata)
+"cue "
+"smpl"
+"LIST"
+"INFO"
+"adtl"
+"labl"
+"note"
+"ltxt"
+"bext"
+"inst"
+"acid"
+
+# Wave64 (W64) ASCII prefixes
+"riff"
+"wave"
+
+# AIFF / AIFC chunks
+"FORM"
+"AIFF"
+"AIFC"
+"FVER"
+"COMM"
+"SSND"
