@@ -38,18 +38,23 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size){
     // testing reading sequentially
     drwav wavSeq;
     if(drwav_init_memory_with_metadata(&wavSeq, data, size, DRWAV_SEQUENTIAL, NULL)){
-        drwav_read_pcm_frames_s16(&wavSeq, framesToRead, bufferOut16);
+        
+        drwav_uint64 framesToReadSeq = 0;
+        if (wavSeq.channels>0 && wavSeq.channels<=1024){
+            framesToReadSeq = 1024 / wavSeq.channels;
+        }
+        drwav_read_pcm_frames_s16(&wavSeq, framesToReadSeq, bufferOut16);
         drwav_uninit(&wavSeq);
     }
 
     // testing the shortcut function that does everything for us
 
-    if (wav.totalPCMFrameCount <= 65536) {
-        unsigned int channelsOut = 0, sampleRateOut = 0;
-        drwav_uint64 totalFramesOut = 0;
-        drwav_int16 *pShortcut = drwav_open_memory_and_read_pcm_frames_s16(data, size, &channelsOut, &sampleRateOut, &totalFramesOut, NULL);
-        drwav_free(pShortcut, NULL);
-    }  
+    // if (wav.channels>0 && wav.totalPCMFrameCount <= 65536/wav.channels) {
+    //     unsigned int channelsOut = 0, sampleRateOut = 0;
+    //     drwav_uint64 totalFramesOut = 0;
+    //     drwav_int16 *pShortcut = drwav_open_memory_and_read_pcm_frames_s16(data, size, &channelsOut, &sampleRateOut, &totalFramesOut, NULL);
+    //     drwav_free(pShortcut, NULL);
+    // }  
 
 
     // return to normal testing

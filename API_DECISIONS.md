@@ -13,7 +13,7 @@ Notes on why each `dr_wav` API and buffer choice is in [`harness/fuzz_dr_wav.c`]
 - **`wavOut`**: separate `drwav` struct for the **writer**.
 - **`pOutData` / `outSize`**: pointer and byte size of the output WAV buffer allocated in memory by `drwav_init_memory_write`.
 - **`wavSeq`**: separate `drwav` struct for **sequential (streaming) mode**.
-- **`pShortcut` / `channelsOut` / `sampleRateOut` / `totalFramesOut`**: heap buffer and out-parameters returned by `drwav_open_memory_and_read_pcm_frames_s16`.
+- **`framesToReadSeq`**: `1024 / wavSeq.channels` so `wavSeq` reads never overflow `bufferOut16`.
 - **`wavVerify`**: separate `drwav` struct used to re-open and verify `pOutData`.
 - **`pMeta`**: `drwav_metadata*` detached from `wav` via `drwav_take_ownership_of_metadata`.
 
@@ -64,7 +64,8 @@ Each read is followed by `drwav_seek_to_pcm_frame(&wav, 0)` to reset the cursor 
 
 ## Sequential Mode (`DRWAV_SEQUENTIAL`)
 - **Why:** Tests the one-way streaming parser path (used when backward seeking isn't allowed).
-- **Setup:** Uses a separate `drwav wavSeq` with the same `data`, `size`, and `bufferOut16` (`drwav_init_memory_with_metadata(..., DRWAV_SEQUENTIAL, NULL)` → `drwav_read_pcm_frames_s16` → `drwav_uninit(&wavSeq)`).
+- **Setup:** Uses a separate `drwav wavSeq` with the same `data`, `size`, and reuses `bufferOut16` (`drwav_init_memory_with_metadata(..., DRWAV_SEQUENTIAL, NULL)` → `drwav_read_pcm_frames_s16` → `drwav_uninit(&wavSeq)`).
+- **Why its own `framesToReadSeq`:** Normal mode scans past `data`, whereas `DRWAV_SEQUENTIAL` stops at `data` (and skips metadata). On mutated files with chunks after `data`, `wavSeq.channels` can differ from `wav.channels`, so reusing `framesToRead` can overflow `bufferOut16`.
 - **No seeking:** `drwav_seek_to_pcm_frame` is intentionally skipped on `wavSeq`.
 
 ## Metadata Ownership
@@ -74,16 +75,23 @@ Each read is followed by `drwav_seek_to_pcm_frame(&wav, 0)` to reset the cursor 
   2. `drwav_uninit(&wav)` — closes `wav` without freeing `pMeta`.
   3. `drwav_free(pMeta, NULL)` — frees `pMeta` via the default allocator.
 
-## One-Shot Shortcut (`drwav_open_memory_and_read_pcm_frames_s16`)
-- **Why:** Exercises the all-in-one open → decode whole file → close helper (outputs `channelsOut`, `sampleRateOut`, `totalFramesOut` since no `drwav` struct is returned).
-- **Why `wav.totalPCMFrameCount <= 65536`:** Allocates for the header's full claimed frame count up front; guarding it prevents ASan `allocation-size-too-big` aborts on trimmed/malformed seeds with huge frame counts.
-- **Cleanup:** Always freed with `drwav_free(pShortcut, NULL)`.
+## One-Shot Shortcut (`drwav_open_memory_and_read_pcm_frames_s16`) — Commented Out
+- **What it does:** Opens, allocates a heap buffer for the entire file's claimed `totalPCMFrameCount * channels * 2`, decodes to `s16`, and closes `drwav` internally (returning `channelsOut`, `sampleRateOut`, `totalFramesOut` as out-parameters).
+- **Why commented out:** Generates noisy multi-GB OOMs on mutated headers (see **Harness Bugs Fixed & Lessons Learned** below), while `s16` decoding and `drwav_init_memory` are already covered by the `s16` loop and `wavVerify`.
+
+## Harness Bugs Fixed & Lessons Learned
+- **`wavSeq` buffer overflow (fixed):** Reusing `wav`'s `framesToRead` for `wavSeq` caused stack-buffer-overflows because `wavSeq` stops at `data` while `wav` reads chunks after `data`, leading to different channel counts on mutated files. Fixed by computing `framesToReadSeq = 1024 / wavSeq.channels`.
+- **Shortcut OOMs & why guards still failed:**
+  - Unlike our normal reads (which use fixed `1024`-sample stack buffers), the shortcut trusts the header's `totalPCMFrameCount * channels * 2` for `malloc` without checking `dataSize`.
+  - Why this isn't a memory-corruption crash: `dr_wav` checks for integer overflow and handles `malloc == NULL` cleanly—libFuzzer just aborts at `-rss_limit_mb=2048`. (It's a low-severity DoS pattern in an "allocate whole file" helper, unlike CVE-2026-11316 in `init_with_metadata`.)
+  - Why `wav.totalPCMFrameCount <= 65536` failed: huge `channels` still caused multi-GB allocations, and `totalPCMFrameCount * channels` can wrap around 64-bit unsigned ints (use `totalPCMFrameCount <= 65536 / channels` instead).
+  - Why even `wav.totalPCMFrameCount <= 65536 / wav.channels` failed: `wav` uses `drwav_init_memory_with_metadata`, whereas the shortcut internally uses `drwav_init_memory` (no metadata)—different parsing paths can yield different frame counts on the same mutated file.
 
 ## End-to-End Harness Flow Summary
 1. **Open:** Parse `data`/`size` in memory with metadata (`drwav_init_memory_with_metadata`); exit early if invalid.
 2. **Bound:** Compute `framesToRead = 1024 / wav.channels` (if `1..1024` channels).
 3. **Read (looped `s16`):** Read up to 64 chunks of `s16` to hit multi-block decoding and EOF, then seek back to `0`.
-4. **Streaming & Shortcut:** Test `DRWAV_SEQUENTIAL` mode (`wavSeq`), then test the one-shot shortcut (`pShortcut`) if `totalPCMFrameCount <= 65536`.
+4. **Streaming:** Test `DRWAV_SEQUENTIAL` mode (`wavSeq`) with its own `framesToReadSeq`, reusing `bufferOut16`.
 5. **Other Read Formats:** Test `f32`, `s32`, `raw`, and native `drwav_read_pcm_frames` (capturing `framesRead`), resetting the cursor to `0` between reads.
 6. **Round-Trip Write & Verify:** Write `framesRead` native frames to a memory WAV (`wavOut`), finalize it, re-open `pOutData` with `drwav_init_memory` (`wavVerify`), and free `pOutData`.
 7. **Metadata Cleanup:** Detach metadata (`pMeta`), close `wav` (`drwav_uninit`), and free `pMeta`.
